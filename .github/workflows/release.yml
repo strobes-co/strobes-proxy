@@ -1,8 +1,9 @@
 name: Build executables
 
-# Every push to main and every pull request builds the executables and keeps
-# them as workflow artifacts. Pushing a tag like v0.2.0 also publishes them as
-# a GitHub Release with SHA-256 checksums.
+# Every push to main and every pull request builds the command-line executables
+# and the desktop apps (macOS .dmg, Windows installer + portable .exe, Linux
+# AppImage) and keeps them as workflow artifacts. Pushing a tag like v0.2.0 also
+# publishes them as a GitHub Release with SHA-256 checksums.
 on:
   push:
     branches: [main]
@@ -80,10 +81,112 @@ jobs:
             dist/*.sha256
           if-no-files-found: error
 
+  # ---------------------------------------------------------------- desktop apps
+  app-macos:
+    name: app-macos (universal .dmg)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: app-macos
+      - name: Version
+        id: v
+        shell: bash
+        run: echo "version=$(if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "${GITHUB_REF_NAME#v}"; else grep -m1 '^version' Cargo.toml | cut -d'"' -f2; fi)" >> "$GITHUB_OUTPUT"
+      - name: Build Strobes Proxy.app and .dmg
+        run: packaging/macos-app.sh "${{ steps.v.outputs.version }}" dist
+      - name: Checksum
+        run: cd dist && for f in *.dmg; do shasum -a 256 "$f" > "$f.sha256"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-macos
+          path: |
+            dist/*.dmg
+            dist/*.sha256
+          if-no-files-found: error
+
+  app-windows:
+    name: app-windows (installer + portable)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: app-windows
+      - name: Version
+        id: v
+        shell: bash
+        run: echo "version=$(if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "${GITHUB_REF_NAME#v}"; else grep -m1 '^version' Cargo.toml | cut -d'"' -f2; fi)" >> "$GITHUB_OUTPUT"
+      - name: Build (no console window, tray icon)
+        run: cargo build --release --locked --features app
+      - name: Installer and portable zip
+        shell: pwsh
+        run: |
+          $v = "${{ steps.v.outputs.version }}"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$v" "/DSourceExe=$pwd\target\release\strobes-proxy.exe" "/DOutDir=$pwd\dist" packaging\windows-installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path "dist\Strobes Proxy" | Out-Null
+          Copy-Item target\release\strobes-proxy.exe "dist\Strobes Proxy\Strobes Proxy.exe"
+          Copy-Item README.md "dist\Strobes Proxy\"
+          Compress-Archive -Path "dist\Strobes Proxy" -DestinationPath "dist\Strobes-Proxy-$v-windows-x86_64-portable.zip"
+          Get-ChildItem dist -File | Where-Object { $_.Extension -in '.exe', '.zip' } | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)" | Out-File -Encoding ascii "$($_.FullName).sha256"
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-windows
+          path: |
+            dist/*.exe
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
+
+  app-linux:
+    name: app-linux-${{ matrix.arch }} (AppImage)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            os: ubuntu-22.04
+          - arch: arm64
+            os: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: app-linux-${{ matrix.arch }}
+      - name: Version
+        id: v
+        run: echo "version=$(if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "${GITHUB_REF_NAME#v}"; else grep -m1 '^version' Cargo.toml | cut -d'"' -f2; fi)" >> "$GITHUB_OUTPUT"
+      - name: Build
+        run: cargo build --release --locked --features app
+      - name: AppImage
+        run: packaging/linux-appimage.sh "${{ steps.v.outputs.version }}" target/release/strobes-proxy dist
+      - name: Checksum
+        run: cd dist && for f in *.AppImage; do sha256sum "$f" > "$f.sha256"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-linux-${{ matrix.arch }}
+          path: |
+            dist/*.AppImage
+            dist/*.sha256
+          if-no-files-found: error
+
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, app-macos, app-windows, app-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -5,17 +5,30 @@ with its own certificate authority and a browser-based UI.
 
 ## Download
 
-Pre-built executables for macOS (Apple Silicon, Intel), Linux (x86-64 static,
-ARM64) and Windows (x86-64) are attached to each
-[release](../../releases), and every push builds them as workflow artifacts
-(see `.github/workflows/release.yml`). Unpack and run `strobes-proxy`.
+Each [release](../../releases) has:
 
-On macOS, a downloaded binary is quarantined; clear it once with
-`xattr -d com.apple.quarantine ./strobes-proxy`.
+| | Desktop app (double-click) | Command line |
+|---|---|---|
+| macOS | `Strobes-Proxy-…-macos-universal.dmg`: drag **Strobes Proxy** to Applications | `strobes-proxy-macos-arm64.tar.gz`, `…-macos-x86_64.tar.gz` |
+| Windows | `…-windows-x86_64-setup.exe` (installer, no admin needed) or `…-portable.zip` | `strobes-proxy-windows-x86_64.zip` |
+| Linux | `Strobes-Proxy-…-linux-x86_64.AppImage` / `…-linux-aarch64.AppImage` | `strobes-proxy-linux-x86_64.tar.gz` (static), `…-linux-arm64.tar.gz` |
 
-To build from source you need Rust (stable): `cargo build --release`, then
-`target/release/strobes-proxy`. To publish a release, push a tag such as
-`v0.2.0`.
+The desktop app starts the proxy and opens the UI in your browser. On macOS it
+lives in the menu bar and on Windows in the system tray (Open, Open browser,
+Quit); on Linux, quit from the UI (command palette › Quit Strobes Proxy).
+Opening it again while it runs just opens the UI. If the default ports are
+taken it picks free ones (shown in the UI and the menu).
+
+The apps aren't signed with a paid developer certificate yet, so the first
+launch needs one extra step: on macOS right-click the app › **Open** (or
+System Settings › Privacy & Security › Open Anyway); on Windows choose **More
+info › Run anyway**; on Linux make the AppImage executable
+(`chmod +x Strobes-Proxy-*.AppImage`).
+
+To build from source you need Rust (stable): `cargo build --release` (command
+line) or `cargo build --release --features app` (desktop app);
+`packaging/` has the scripts that make the .dmg, installer and AppImage. To
+publish a release, push a tag such as `v0.2.0`.
 
 ## Run
 

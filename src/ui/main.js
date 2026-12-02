@@ -167,6 +167,7 @@ action('engage.clickjack', 'Clickjacking PoC builder', '', async () => ENGAGE.cl
 action('scan.api', 'API scan (OpenAPI)…', '', () => ENGAGE.apiScan(), { group: 'Scanner' });
 action('ai.explain', 'Explain this (AI)', 'Ctrl+Shift+E', () => { const ed = ACTIVE_ED; if (!ed) return toast('Select text in a message editor first', true); AI.explain(ed.selection() || ed.current().slice(0, 4000), ed.current()); }, { group: 'AI', paletteAlways: true });
 action('ai.task', 'AI task from the current request…', '', async () => AI.task(await currentRequest()), { group: 'AI', paletteAlways: true });
+action('app.quit', 'Quit Strobes Proxy', '', async () => { if (!confirm('Quit Strobes Proxy? The proxy stops; an open project is saved first.')) return; try { await postJson('/api/quit', {}); } catch (e) {} document.body.innerHTML = '<div style="font:15px system-ui;margin:20vh auto;max-width:420px;text-align:center;color:#888">Strobes Proxy has quit. You can close this tab.</div>'; }, { group: 'Suite', paletteAlways: true });
 action('help.keys', 'Keyboard shortcuts', '', () => openSettings('hotkeys'), { group: 'Help' });
 
 connect();

@@ -77,6 +77,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/project/save_as", post(project_save_as))
         .route("/api/project/open", post(project_open))
         .route("/api/browser", post(open_browser))
+        .route("/api/quit", post(quit_app))
         .route("/api/events", get(events))
         .merge(router_extra())
         .layer(DefaultBodyLimit::max(256 * 1024 * 1024))
@@ -807,6 +808,16 @@ fn expand(p: &str) -> PathBuf {
         (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
         _ => PathBuf::from(p),
     }
+}
+
+/// Quit Strobes Proxy (saves the project first). Local requests only, like
+/// the rest of the UI API.
+async fn quit_app(State(s): S) -> Json<Value> {
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        crate::shutdown(&s);
+    });
+    ok()
 }
 
 async fn project_info(State(s): S) -> Json<Value> {

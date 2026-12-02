@@ -1,4 +1,8 @@
+// The desktop app build has no console window on Windows.
+#![cfg_attr(all(windows, feature = "app"), windows_subsystem = "windows")]
+
 mod ai;
+mod app;
 mod api;
 mod audit;
 mod ca;
@@ -53,7 +57,7 @@ SCAN OPTIONS (headless, no UI):
                         is found: high | medium | low | info
 ";
 
-struct Args {
+pub(crate) struct Args {
     proxy: SocketAddr,
     ui: SocketAddr,
     data_dir: PathBuf,
@@ -75,7 +79,7 @@ struct ScanArgs {
     fail_on: Option<String>,
 }
 
-fn parse_args() -> Result<Args> {
+pub(crate) fn parse_args() -> Result<Args> {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     let mut args = Args {
         proxy: "127.0.0.1:8080".parse()?,
@@ -87,7 +91,8 @@ fn parse_args() -> Result<Args> {
         api_key: None,
         scan: None,
     };
-    let mut it = std::env::args().skip(1).peekable();
+    // macOS passes -psn_… when an app is opened from Finder on older systems.
+    let mut it = std::env::args().skip(1).filter(|a| !a.starts_with("-psn_")).peekable();
     if it.peek().map(String::as_str) == Some("scan") {
         it.next();
         args.scan = Some(ScanArgs { urls: Vec::new(), report: PathBuf::from("strobes-report.html"), json: None, max_pages: 150, max_depth: 5, time_based: true, headers: Vec::new(), fail_on: None });
@@ -192,28 +197,64 @@ fn tls_connector(insecure: bool) -> TlsConnector {
     TlsConnector::from(Arc::new(config))
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    let mut args = parse_args()?;
+fn main() -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
+    // The desktop app (double-clicked, no arguments) opens the UI in a browser.
+    if cfg!(feature = "app") && std::env::args().skip(1).all(|a| a.starts_with("-psn_")) {
+        return app::run();
+    }
+    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(cli_main())
+}
 
-    let ca = ca::CertAuthority::load_or_create(&args.data_dir)?;
+async fn cli_main() -> Result<()> {
+    let mut args = parse_args()?;
+    if let Some(sc) = args.scan.take() {
+        let ca = ca::CertAuthority::load_or_create(&args.data_dir)?;
+        set_api_key(&args)?;
+        return headless_scan(ca, &args, sc).await;
+    }
+    serve(args, None).await
+}
+
+fn set_api_key(args: &Args) -> Result<()> {
     if let Some(k) = &args.api_key {
         if k.len() < 16 {
             bail!("--api-key must be at least 16 characters");
         }
         let _ = api::API_KEY.set(k.clone());
     }
-    if let Some(sc) = args.scan.take() {
-        return headless_scan(ca, &args, sc).await;
-    }
+    Ok(())
+}
 
-    let proxy_listener = TcpListener::bind(args.proxy)
-        .await
-        .with_context(|| format!("cannot bind proxy address {}", args.proxy))?;
-    let ui_listener = TcpListener::bind(args.ui)
-        .await
-        .with_context(|| format!("cannot bind UI address {}", args.ui))?;
+/// What the desktop app learns once the servers are listening.
+pub(crate) struct Ready {
+    pub proxy: SocketAddr,
+    pub ui: SocketAddr,
+    #[cfg_attr(not(all(feature = "app", any(target_os = "macos", windows))), allow(dead_code))]
+    pub state: Arc<state::AppState>,
+}
+
+/// Bind `addr`, or (desktop app) the first free port after it.
+async fn bind(addr: SocketAddr, search: bool, what: &str) -> Result<TcpListener> {
+    let tries = if search { 40 } else { 1 };
+    let mut last = None;
+    for i in 0..tries {
+        let a = SocketAddr::new(addr.ip(), addr.port().saturating_add(i * 2));
+        match TcpListener::bind(a).await {
+            Ok(l) => return Ok(l),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap()).with_context(|| format!("cannot bind {what} address {addr}"))
+}
+
+/// Run the proxy and the UI until Ctrl-C (or, in the desktop app, Quit).
+pub(crate) async fn serve(args: Args, ready: Option<std::sync::mpsc::Sender<Ready>>) -> Result<()> {
+    let app = ready.is_some();
+    let ca = ca::CertAuthority::load_or_create(&args.data_dir)?;
+    set_api_key(&args)?;
+    let proxy_listener = bind(args.proxy, app, "proxy").await?;
+    let ui_listener = bind(args.ui, app, "UI").await?;
     let proxy_addr = proxy_listener.local_addr()?;
     let ui_addr = ui_listener.local_addr()?;
 
@@ -251,21 +292,29 @@ async fn main() -> Result<()> {
     if args.insecure {
         println!("  upstream TLS verification is DISABLED (--insecure)");
     }
+    if let Some(tx) = ready {
+        let _ = tx.send(Ready { proxy: proxy_addr, ui: ui_addr, state: state.clone() });
+    }
 
     let state_for_exit = state.clone();
     let ui = axum::serve(ui_listener, api::router(state.clone()));
     tokio::select! {
         r = proxy::run(state, proxy_listener) => r,
         r = ui => r.map_err(Into::into),
-        _ = tokio::signal::ctrl_c() => {
-            if let Some(p) = state_for_exit.project_path() {
-                if let Err(e) = state_for_exit.save_project(&p) {
-                    eprintln!("could not save project: {e:#}");
-                }
-            }
-            Ok(())
+        _ = tokio::signal::ctrl_c() => shutdown(&state_for_exit),
+    }
+}
+
+/// Save the project (if any) and exit. Used by Ctrl-C, Quit in the desktop
+/// app's menu, and Quit in the UI.
+pub(crate) fn shutdown(state: &state::AppState) -> ! {
+    if let Some(p) = state.project_path() {
+        if let Err(e) = state.save_project(&p) {
+            eprintln!("could not save project: {e:#}");
         }
     }
+    app::forget(&state.data_dir);
+    std::process::exit(0)
 }
 
 fn load_config(state: &state::AppState, file: &std::path::Path) -> Result<()> {

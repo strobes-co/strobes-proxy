@@ -1,8 +1,9 @@
 [package]
 name = "strobes-proxy"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Intercepting HTTP/HTTPS proxy with its own CA and a web UI"
+build = "build.rs"
 
 [dependencies]
 anyhow = "1"
@@ -30,3 +31,17 @@ webpki-roots = "1"
 
 [profile.release]
 opt-level = 3
+strip = true
+
+[features]
+# Double-click desktop app: opens the UI in the browser, menu-bar / tray icon on
+# macOS and Windows, no console window on Windows.
+app = ["dep:tray-icon", "dep:tao"]
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+tray-icon = { version = "=0.26.1", optional = true }
+tao = { version = "=0.37.2", optional = true }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "=0.1.34"
+
