@@ -157,7 +157,10 @@ mod tray {
                 if let (Some(m), Ok(icon)) = (menu.take(), icon) {
                     let b = TrayIconBuilder::new().with_menu(Box::new(m)).with_tooltip(format!("Strobes Proxy ({})", ui));
                     // macOS draws template icons in the menu-bar colour (light / dark).
+                    #[cfg(target_os = "macos")]
                     let b = if template { b.with_icon_templated(icon) } else { b.with_icon(icon) };
+                    #[cfg(not(target_os = "macos"))]
+                    let b = { let _ = template; b.with_icon(icon) };
                     tray = b.build().ok();
                 }
             }
